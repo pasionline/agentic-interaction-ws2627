@@ -6,6 +6,10 @@ __pycache__/
 # C extensions
 *.so
 
+# Code Agents
+# Antigravity
+skills
+
 # Distribution / packaging
 .Python
 build/
