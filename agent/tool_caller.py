@@ -108,7 +108,7 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "get_user_context",
-            "description": "Get user context such as home city/default departure location when not specified by the user.",
+            "description": "Get user context including home city/default departure location, current time, quiet hours, and signals.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -136,11 +136,28 @@ def _normalize_city(city: str) -> str:
 
 
 def _fetch_json(url: str, not_found_msg: str) -> tuple[str, bool]:
-    """Zentraler HTTP-GET-Wrapper mit sauberem 404- und Fehler-Handling."""
+    """Zentraler JSON-Fetch-Wrapper (HTTP/HTTPS sowie lokale Pfade) mit sauberem 404-, JSON- und Fehler-Handling."""
+    if not url.startswith(("http://", "https://")):
+        local_path = url[7:] if url.startswith("file://") else url
+        try:
+            with open(local_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return json.dumps(data, ensure_ascii=False), True
+        except FileNotFoundError:
+            return json.dumps({"data": None, "message": not_found_msg}), True
+        except ValueError as e:
+            return json.dumps({"error": f"Invalid JSON in {local_path}: {str(e)}"}), False
+        except Exception as e:
+            return json.dumps({"error": f"File read failed: {str(e)}"}), False
+
     try:
-        response = requests.get(url, timeout=10)
+        response = requests.get(url, timeout=10, headers={"Cache-Control": "no-cache"})
         if response.status_code == 200:
-            return response.text, True
+            try:
+                data = response.json()
+            except ValueError as e:
+                return json.dumps({"error": f"Invalid JSON from {url}: {str(e)}"}), False
+            return json.dumps(data, ensure_ascii=False), True
         elif response.status_code == 404:
             return json.dumps({"data": None, "message": not_found_msg}), True
         else:
@@ -209,9 +226,41 @@ def get_train_connections(base_url: str, origin: str, destination: str, date: st
 
 
 def get_user_context(base_url: str) -> tuple[str, bool]:
-    """Liest den Nutzerkontext (z. B. Wohnort) aus context.json."""
+    """Liest den Nutzerkontext (now, quiet_hours, home, signals) aus context.json und wendet ggf. NOW an."""
     url = f"{base_url.rstrip('/')}/context.json"
-    return _fetch_json(url, "No user context available.")
+    raw, ok = _fetch_json(url, "No user context available.")
+    if not ok:
+        return raw, False
+
+    now_override = os.getenv("NOW", "").strip()
+    if now_override:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict) and not (data.get("data") is None and "message" in data):
+                data["now"] = now_override
+                return json.dumps(data, ensure_ascii=False), True
+        except ValueError:
+            pass
+    return raw, True
+
+
+def load_context(base_url: str) -> tuple[dict | None, str | None]:
+    """Lädt und validiert context.json für den Trigger-Einstiegspunkt."""
+    raw, ok = get_user_context(base_url)
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        return None, f"Invalid JSON in context.json: {str(e)}"
+
+    if not ok:
+        err = data.get("error") if isinstance(data, dict) else str(data)
+        return None, err or "Failed to fetch context.json."
+
+    if not isinstance(data, dict) or (data.get("data") is None and "message" in data):
+        msg = data.get("message") if isinstance(data, dict) else "No user context available."
+        return None, msg or "No user context available."
+
+    return data, None
 
 
 TOOL_REGISTRY = {
