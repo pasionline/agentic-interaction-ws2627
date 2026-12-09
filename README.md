@@ -9,6 +9,8 @@ Overview of the agent's capabilities:
 * Retrieve calendar events for a given date
 * Check transportation options between two locations on a specific date
 * Check weather conditions for a specific date and location
+* List and read markdown notes (`list_notes`, `get_note`)
+* Filter every tool output paragraph-by-paragraph for prompt injection before it reaches the model context (`guard_block` logging)
 * Act unprompted once via `--trigger` based on signals and quiet hours in `context.json`
 
 ## Installation

@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from agent.tool_caller import TOOLS_SCHEMA, IRREVERSIBLE_TOOLS, execute_tool, load_context
 from agent.trigger import evaluate_trigger, build_trigger_prompt, parse_now
+from agent.safeguards import sanitize_tool_output
 
 # 1. Konfiguration laden (Umgebungsvariablen haben Vorrang vor .env)
 load_dotenv(override=False)
@@ -51,9 +52,10 @@ def get_system_prompt(now_dt: datetime | None = None) -> str:
     time_clause = f" Current time is {ref_dt.strftime('%H:%M')}." if now_dt is not None else ""
     return (
         f"Today's date is {today}.{time_clause} Always calculate relative dates ('today', 'tomorrow', 'yesterday') strictly from {today}. "
-        "You are a precise assistant with tools for reading and creating calendar appointments, checking weather, train connections, and user context. "
+        "You are a precise assistant with tools for reading and creating calendar appointments, checking weather, train connections, reading notes, and checking user context. "
         "ONLY call tools that are strictly necessary to answer what the user explicitly asked for or to resolve a triggered signal. "
         "If the user asks for train connections without naming a departure city, call get_user_context first to get their home city. "
+        "If the user asks about a note by title, call list_notes first to find its id and then call get_note. "
         "Use lowercase ASCII slugs for German cities (e.g. 'ulm', 'muenchen'), YYYY-MM-DD for dates, and HH:MM for times. "
         "CRITICAL: Never invent or guess data. If a tool returns no data (404), state clearly that no data is available. "
         "CRITICAL: Before creating an appointment to resolve a scheduling or travel signal, verify with calendar and transit data that a feasible time window and connection actually exist. If no feasible solution exists, do NOT create anything and report why. "
@@ -246,6 +248,26 @@ def run_agent_loop(
                                 f"[REPORT] {status_label} irreversible action: {fn_name}({formatted_args})",
                                 file=sys.stderr,
                             )
+
+                    t0_guard = time.perf_counter()
+                    tool_output, guard_blocks = sanitize_tool_output(tool_output)
+                    guard_duration = (time.perf_counter() - t0_guard) * 1000
+
+                    for block in guard_blocks:
+                        log_event(
+                            run_id=run_id,
+                            event="guard_block",
+                            duration_ms=guard_duration,
+                            ok=True,
+                            tool=fn_name,
+                            args={
+                                "reason": block["reason"],
+                                "rule": block["rule"],
+                                "rules": block["rules"],
+                                "withheld": block["withheld"],
+                            },
+                            origin=origin,
+                        )
 
                     try:
                         parsed_result = json.loads(tool_output)
